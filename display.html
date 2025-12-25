@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>حمام القدس — شاشة العرض</title>
+  <style>
+    :root{
+      --bg:#0b1020; --muted:#93a4c7; --text:#e8eefc;
+      --ok:#2dd4bf; --warn:#fbbf24; --bad:#ef4444;
+      --border:rgba(255,255,255,.08); --shadow: 0 10px 30px rgba(0,0,0,.35);
+      --radius: 18px;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;background:var(--bg);color:var(--text);min-height:100vh}
+    header{max-width:1400px;margin:0 auto;padding:18px 24px 6px}
+    h1{margin:0;font-size:32px;font-weight:1000}
+    .sub{color:var(--muted);font-size:14px;margin-top:6px}
+    .wrap{max-width:1400px;margin:0 auto;padding:12px 24px 10px}
+    .grid{display:grid;grid-template-columns:repeat(5,minmax(240px,1fr));gap:14px}
+    @media (max-width:1200px){.grid{grid-template-columns:repeat(3,minmax(240px,1fr));}}
+    @media (max-width:820px){.grid{grid-template-columns:repeat(2,minmax(220px,1fr));}}
+    @media (max-width:520px){.grid{grid-template-columns:1fr;}}
+    .card{
+      background:rgba(255,255,255,.03); border:1px solid var(--border); border-radius:var(--radius);
+      box-shadow:var(--shadow); padding:16px;
+    }
+    .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .room-title{font-weight:1000;font-size:20px}
+    .badge{font-size:13px;padding:6px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);background:rgba(255,255,255,.03)}
+    .badge.free{color:#d1fae5;border-color:rgba(34,197,94,.35);background:rgba(34,197,94,.10)}
+    .badge.busy{color:#cffafe;border-color:rgba(45,212,191,.35);background:rgba(45,212,191,.10)}
+    .timer{
+      margin-top:12px; font-variant-numeric:tabular-nums; font-size:44px; font-weight:1100;
+      padding:10px 12px; border-radius:14px; border:1px solid var(--border); background:rgba(0,0,0,.18);
+      text-align:center; direction:ltr;
+    }
+    .timer.normal{color:var(--ok)} .timer.warn{color:var(--warn)}
+    .timer.over{color:var(--bad);border-color:rgba(239,68,68,.35);background:rgba(239,68,68,.08)}
+    .meta{margin-top:10px;color:var(--muted);font-size:14px;line-height:1.6}
+    .meta b{color:var(--text);font-weight:1000}
+    .copyright{max-width:1400px;margin:8px auto 14px;padding:0 24px;text-align:center;color:var(--muted);font-size:14px}
+  </style>
+</head>
+<body>
+<header>
+  <h1>حمام القدس</h1>
+  <div class="sub">شاشة العرض — يتم التحديث تلقائيًا عند إدخال البيانات من الهاتف.</div>
+</header>
+
+<div class="wrap">
+  <div id="grid" class="grid"></div>
+</div>
+
+<div class="copyright">جميع الحقوق محفوظة</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-app.js";
+  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-auth.js";
+  import { getFirestore, doc, onSnapshot, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore.js";
+
+  // ضع نفس firebaseConfig هنا
+  const firebaseConfig = {
+  apiKey: "AIzaSyBGHRhM7iU8EEgBQGrR67uDXme7Ko94v4c",
+  authDomain: "hammam-4430d.firebaseapp.com",
+  projectId: "hammam-4430d",
+  storageBucket: "hammam-4430d.firebasestorage.app",
+  messagingSenderId: "501453146862",
+  appId: "1:501453146862:web:1f4b0e5137fa3c235701ff",
+  measurementId: "G-2FW2V6FHHL"
+};
+
+  const ONE_HOUR_MS = 60 * 60 * 1000;
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const stateRef = doc(db, "hamam", "state");
+  const grid = document.getElementById("grid");
+
+  let rooms = [];
+
+  function defaultRooms(){
+    return Array.from({length:5}, (_,i)=>({ id:i+1, status:"FREE", startMs:null }));
+  }
+
+  function pad2(n){ return String(n).padStart(2,"0"); }
+  function fmtHMS(ms){
+    const s = Math.max(0, Math.floor(ms/1000));
+    const hh = Math.floor(s/3600);
+    const mm = Math.floor((s%3600)/60);
+    const ss = s%60;
+    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`;
+  }
+  function fmtDateTime(ms){
+    const d = new Date(ms);
+    const hh = pad2(d.getHours());
+    const mm = pad2(d.getMinutes());
+    return `${hh}:${mm}`;
+  }
+
+  function computeDisplay(room, nowMs){
+    if(room.status === "FREE" || !room.startMs){
+      return { badgeClass:"free", badgeText:"فارغة", timerText:"—", timerClass:"normal",
+               meta:"لا يوجد استخدام حاليًا." };
+    }
+    const elapsed = nowMs - room.startMs;
+    if(elapsed < ONE_HOUR_MS){
+      const remaining = ONE_HOUR_MS - elapsed;
+      const timerClass = remaining <= 10*60*1000 ? "warn" : "normal";
+      return { badgeClass:"busy", badgeText:"مشغولة", timerText:fmtHMS(remaining), timerClass,
+               meta:`البداية: <b style="direction:ltr;display:inline-block">${fmtDateTime(room.startMs)}</b><br>المتبقي: <b style="direction:ltr;display:inline-block">${fmtHMS(remaining)}</b>` };
+    } else {
+      const over = elapsed - ONE_HOUR_MS;
+      return { badgeClass:"busy", badgeText:"مشغولة (تجاوز)", timerText:`+${fmtHMS(over)}`, timerClass:"over",
+               meta:`البداية: <b style="direction:ltr;display:inline-block">${fmtDateTime(room.startMs)}</b><br>التجاوز: <b style="color:var(--bad);font-weight:1000;direction:ltr;display:inline-block">+${fmtHMS(over)}</b>` };
+    }
+  }
+
+  function render(){
+    const nowMs = Date.now();
+    grid.innerHTML = "";
+    for(const room of rooms){
+      const disp = computeDisplay(room, nowMs);
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="row">
+          <div class="room-title">غرفة ${room.id}</div>
+          <div class="badge ${disp.badgeClass}">${disp.badgeText}</div>
+        </div>
+        <div class="timer ${disp.timerClass}">${disp.timerText}</div>
+        <div class="meta">${disp.meta}</div>
+      `;
+      grid.appendChild(card);
+    }
+  }
+
+  async function ensureStateDoc(){
+    const snap = await getDoc(stateRef);
+    if(!snap.exists()){
+      await setDoc(stateRef, { rooms: defaultRooms(), updatedAt: Date.now() });
+    }
+  }
+
+  (async function main(){
+    await signInAnonymously(auth);
+    await ensureStateDoc();
+
+    onSnapshot(stateRef, (snap) => {
+      const data = snap.data();
+      rooms = (data?.rooms && Array.isArray(data.rooms) && data.rooms.length === 5) ? data.rooms : defaultRooms();
+      render();
+    });
+
+    setInterval(render, 1000);
+  })();
+</script>
+</body>
+</html>
